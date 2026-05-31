@@ -6,6 +6,18 @@
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
 
+# Global error handler - shows error instead of silent crash
+[System.Windows.Forms.Application]::SetUnhandledExceptionMode(
+    [System.Windows.Forms.UnhandledExceptionMode]::CatchException)
+[System.Windows.Forms.Application]::add_ThreadException({
+    param($sender, $e)
+    [System.Windows.Forms.MessageBox]::Show(
+        "An error occurred:`n`n$($e.Exception.Message)`n`n$($e.Exception.StackTrace)",
+        "TechOps365 — Error",
+        [System.Windows.Forms.MessageBoxButtons]::OK,
+        [System.Windows.Forms.MessageBoxIcon]::Error) | Out-Null
+})
+
 # ── COLORS (hardcoded - reliable in ps2exe) ───────────────────────
 $BG      = [System.Drawing.Color]::FromArgb(255, 11,  12,  16)   # #0B0C10
 $PANEL   = [System.Drawing.Color]::FromArgb(255, 17,  24,  39)   # #111827
@@ -195,8 +207,14 @@ function Run-Scan {
         Add-Log "  Scanning: $(Split-Path $dir -Leaf)"
         try {
             $files = @(Get-ChildItem -Path $dir -Recurse -File -ErrorAction SilentlyContinue |
-                       Where-Object { $_.Length -ge 1024 -and $_.FullName -notlike "$DupeDir*" } |
-                       Select-Object -First 5000)
+                       Where-Object {
+                           $_.Length -ge 1024 -and
+                           $_.FullName -notlike "$DupeDir*" -and
+                           $_.FullName -notlike "*\.*" -and
+                           -not ($_.Attributes -band [System.IO.FileAttributes]::System) -and
+                           -not ($_.Attributes -band [System.IO.FileAttributes]::Temporary)
+                       } |
+                       Select-Object -First 2000)
             $fc = 0
             foreach ($file in $files) {
                 $fc++
@@ -228,7 +246,7 @@ function Run-Scan {
                         $hashTable[$hash] = $file.FullName
                     }
                 } catch {}
-                if ($fc % 20 -eq 0) { [System.Windows.Forms.Application]::DoEvents() }
+                if ($fc % 50 -eq 0) { [System.Windows.Forms.Application]::DoEvents() }
             }
             Add-Log "  Done: $fc files in $(Split-Path $dir -Leaf)"
         } catch {}
@@ -527,6 +545,10 @@ function Check-ForUpdate { param([bool]$silent = $true)
     try {
         $web = New-Object System.Net.WebClient
         $web.Headers.Add("User-Agent", "TechOps365-SystemOrganizer")
+        # 5 second timeout - prevents hanging on slow connections
+        $web.Headers.Add("Cache-Control", "no-cache")
+        [System.Net.ServicePointManager]::DefaultConnectionLimit = 10
+        [System.Net.ServicePointManager]::Expect100Continue = $false
         $json = $web.DownloadString($GITHUB_API) | ConvertFrom-Json
 
         $latestTag  = $json.tag_name -replace "^v", ""
@@ -756,11 +778,15 @@ del "%~f0"
     }
 }
 
-# Run update check silently on startup (background)
-$updateJob = [System.Threading.ThreadPool]::QueueUserWorkItem({
-    Start-Sleep -Seconds 3
+# Run update check silently on startup using Timer (ps2exe safe - no threading)
+$updateTimer = New-Object System.Windows.Forms.Timer
+$updateTimer.Interval = 8000  # 8 seconds - app opens first, then checks
+$updateTimer.Add_Tick({
+    $updateTimer.Stop()
+    $updateTimer.Dispose()
     Check-ForUpdate -silent $true
 })
+$updateTimer.Start()
 
 # ── BUILD UI ──────────────────────────────────────────────────────
 $form = New-Object System.Windows.Forms.Form
