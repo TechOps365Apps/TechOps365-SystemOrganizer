@@ -69,10 +69,9 @@ When a new version is available:
 
 ---
 
-## Author
+## Contact
 
 **RokonAhmed**
-Founder & CTO, TechOps365
 📧 info@techops365.com
 🌐 techops365.com
 
